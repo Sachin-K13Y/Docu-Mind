@@ -1,0 +1,145 @@
+name: RAG Evaluation CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ── Job 1: Lint & Type Check ────────────────────────────────────────────────
+  lint:
+    name: Lint & Static Analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install linting tools
+        run: |
+          pip install ruff mypy
+
+      - name: Ruff lint (fast Python linter)
+        run: ruff check backend/
+
+      - name: Type check with mypy
+        run: mypy backend/rag/ --ignore-missing-imports --no-strict-optional
+        continue-on-error: true  # non-blocking for now
+
+  # ── Job 2: Unit Tests ────────────────────────────────────────────────────────
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    needs: lint
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          cd backend
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio httpx
+
+      - name: Run unit tests
+        run: |
+          cd backend
+          pytest tests/ -v --tb=short
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+
+  # ── Job 3: RAG Evaluation Pipeline ───────────────────────────────────────────
+  rag-eval:
+    name: RAG Evaluation Pipeline
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    if: github.event_name == 'push'  # only on push, not PRs (saves API credits)
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          cd backend
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio httpx
+
+      - name: Start backend server
+        run: |
+          cd backend
+          uvicorn main:app --host 0.0.0.0 --port 8000 &
+          sleep 15  # wait for startup + model download
+          curl -f http://localhost:8000/health || exit 1
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+
+      - name: Run evaluation suite
+        id: eval
+        run: |
+          cd backend
+          python scripts/run_eval_suite.py 2>&1 | tee eval_output.txt
+          echo "eval_output<<EOF" >> $GITHUB_OUTPUT
+          cat eval_output.txt >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+
+      - name: Upload eval results artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-${{ github.sha }}
+          path: backend/eval_results.json
+          retention-days: 30
+
+      - name: Comment eval results on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const output = `${{ steps.eval.outputs.eval_output }}`;
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '## 📊 RAG Evaluation Results\n\n```\n' + output + '\n```'
+            });
+
+  # ── Job 4: Docker Build Check ─────────────────────────────────────────────
+  docker-build:
+    name: Docker Build Validation
+    runs-on: ubuntu-latest
+    needs: lint
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: docker build ./backend -t documind-backend:test
+
+      - name: Smoke test backend container
+        run: |
+          docker run -d --name test-backend \
+            -e GROQ_API_KEY=test-key \
+            -p 8000:8000 \
+            documind-backend:test
+          sleep 10
+          docker logs test-backend
+          docker stop test-backend

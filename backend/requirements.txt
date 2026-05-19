@@ -1,0 +1,20 @@
+fastapi>=0.115.0
+uvicorn>=0.32.0
+python-multipart==0.0.9
+pydantic>=2.10.0
+pymupdf>=1.25.3
+sentence-transformers>=3.3.0
+chromadb>=0.6.0
+groq>=0.13.0
+python-dotenv==1.0.1
+
+# Hybrid Search
+rank-bm25>=0.2.2
+numpy>=1.26.0
+
+# Multi-format ingestion
+python-docx>=1.1.0
+beautifulsoup4>=4.12.0
+
+# Chunking benchmark
+nltk>=3.8.0
